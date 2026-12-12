@@ -53,10 +53,11 @@ Additional required checks are profile-specific:
 
 A generated application that keeps the lifecycle reference can source its
 profile checks from it. `LifecycleTests.RunLifecycleTests` exercises `startup`
-(first start, repeated start, re-entry, single ownership), `shutdown` (stop,
-repeated stop), `upgrade` (schema-1 migration, current-schema no-op, rollback of
-a failed upgrade) and `recovery` (unclean stop, live session, reset, refused
-corrupt state); cite the suite's single `RESULT=PASS` line and the `CASE=`
+(first start, repeated start, re-entry, single ownership, incomplete rollback),
+`shutdown` (stop, repeated stop, failed stop), `upgrade` (schema-1 migration,
+current-schema no-op, rollback of a failed upgrade and its retry) and `recovery`
+(unclean stop, live session, reset, refused corrupt state, detected recovery
+defect); cite the suite's single `RESULT=PASS` line and the `CASE=`
 names that cover each check. `end-to-end-smoke` is
 `LifecycleExample.RunLifecycleExample` run in the released artifact.
 `packaging` is required for every application release. When the release
@@ -83,9 +84,9 @@ A generated UI component that keeps the Progress reference can source most of
 its profile checks from `ProgressTests.RunProgressTests`; cite its `RESULT=PASS`
 line and the covering `CASE=` names. `ui-state` is `session.begin`,
 `session.update`, `session.keep-screen-updating` and
-`session.restores-caller-state`; `cleanup` is `session.restores-caller-state`
-and `negative.cleanup-detection`; `recovery` is `session.recover` and
-`session.cancel`; `lifecycle` is `session.repeat`, `session.reentrancy` and
+`session.restores-caller-state`; `cleanup` is `session.restores-caller-state`,
+`negative.cleanup-detection` and `negative.restore-defect`; `recovery` is
+`session.recover`, `session.begin-rollback` and `session.cancel`; `lifecycle` is `session.repeat`, `session.reentrancy` and
 `session.inactive`. The reference has no form or Ribbon, so `dpi-accessibility`
 needs the project's own review; a component that draws nothing beyond the
 status bar states that in the detail.
