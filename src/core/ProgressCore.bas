@@ -37,6 +37,9 @@ Attribute VB_Name = "ProgressCore"
 ' TEST SEAM
 '   ProgressTests drives the session through ProgressFacade and compares the
 '   owned Application properties before, during and after each session.
+'   SetFault makes taking state fail part-way through BeginSession, or makes
+'   RestoreSnapshot fail to give ScreenUpdating back, so tests can prove the
+'   rollback and the restoration check. ClearFault removes the seam.
 '
 ' COMPATIBILITY
 '   Excel VBA on Windows (VBA6 and VBA7, 32- and 64-bit) and macOS. Windows
@@ -46,7 +49,7 @@ Attribute VB_Name = "ProgressCore"
 '   the Boolean False; NormalizeStatusBar keeps both as False.
 '
 ' UPDATED
-'   2026-11-14
+'   2026-12-12
 '
 ' AUTHOR
 '   Daniele Penza
@@ -83,6 +86,7 @@ Attribute VB_Name = "ProgressCore"
         Public Const ERR_SESSION_INACTIVE   As Long = vbObjectError + 2201    'Update without an active session
         Public Const ERR_CANCELLED          As Long = vbObjectError + 2202    'Update after a cancel request
         Public Const ERR_INVALID_ARGUMENT   As Long = vbObjectError + 2203    'Rejected caption, count or option
+        Public Const ERR_INJECTED_FAULT     As Long = vbObjectError + 2299    'Test seam failure; never raised unarmed
         Public Const OPTION_KEEP_SCREEN     As Long = 1                       'Leave ScreenUpdating as found
         Public Const OPTION_SHOW_ELAPSED    As Long = 2                       'Append elapsed seconds to the text
         Public Const OPTION_ALL             As Long = 3                       'Every defined option flag
@@ -103,12 +107,14 @@ Attribute VB_Name = "ProgressCore"
 ' MODULE STATE
 '------------------------------------------------------------------------------
     'Describe the one active session. ResetSession clears all but the
-    'snapshot and the start time, which the next begin overwrites.
+    'snapshot and the start time, which the next begin overwrites; only
+    'ClearFault disarms the seam.
         Private mActive            As Boolean            'True from a successful begin until end
         Private mCaption           As String             'Caption shown before the progress figures
         Private mCancelRequested   As Boolean            'Set by RequestCancel; cleared by end
         Private mCompleted         As Long               'Latest completed count
         Private mDetail            As String             'Latest optional detail text
+        Private mFaultStep         As String             'Seam: "begin" or "restore"; empty for none
         Private mOptions           As Long               'Option flags for this session
         Private mSnapshot          As SessionSnapshot    'Owned properties as found at begin
         Private mStartCounter      As Currency           'Performance counter at begin (Windows)
@@ -151,7 +157,7 @@ Public Sub BeginSession( _
 '   re-raise the original error with no session left active.
 '
 ' UPDATED
-'   2026-09-30
+'   2026-12-12
 '==============================================================================
 '
 
@@ -218,6 +224,7 @@ Public Sub BeginSession( _
         Application.Cursor = xlWait
 #End If
         If (options And OPTION_KEEP_SCREEN) = 0 Then Application.ScreenUpdating = False
+        CheckFault "begin"
         Application.EnableCancelKey = xlErrorHandler
         mActive = True
         Exit Sub
@@ -635,6 +642,65 @@ End Function
 '
 '------------------------------------------------------------------------------
 '
+'                                  TEST SEAM
+'
+'------------------------------------------------------------------------------
+'
+
+Public Sub SetFault( _
+    ByVal stepName As String)
+'
+'==============================================================================
+'                                   SetFault
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Make one session step fail until ClearFault.
+'
+' INPUTS
+'   stepName: "begin" fails BeginSession after the status bar, cursor and
+'             screen updating were taken and before EnableCancelKey;
+'             "restore" fails to give ScreenUpdating back on every
+'             restoration while the other properties are still restored.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' ARM
+'------------------------------------------------------------------------------
+    'Only tests call this; ClearFault disarms it.
+        mFaultStep = stepName
+
+End Sub
+
+
+Public Sub ClearFault()
+'
+'==============================================================================
+'                                  ClearFault
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Disarm the fault-injection seam.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DISARM
+'------------------------------------------------------------------------------
+    'Production never arms the seam, so this is a no-op outside tests.
+        mFaultStep = vbNullString
+
+End Sub
+
+
+'
+'------------------------------------------------------------------------------
+'
 '                               PRIVATE HELPERS
 '
 '------------------------------------------------------------------------------
@@ -686,7 +752,7 @@ Private Sub RestoreSnapshot( _
 '   first failure is captured, never lost.
 '
 ' UPDATED
-'   2026-09-30
+'   2026-12-12
 '==============================================================================
 '
 
@@ -698,7 +764,7 @@ Private Sub RestoreSnapshot( _
         On Error Resume Next
         Application.EnableCancelKey = mSnapshot.EnableCancelKey
         CaptureFirstError failedNumber, failedSource, failedDescription
-        Application.ScreenUpdating = mSnapshot.ScreenUpdating
+        RestoreScreenUpdating mSnapshot.ScreenUpdating
         CaptureFirstError failedNumber, failedSource, failedDescription
 #If Not Mac Then
         Application.Cursor = mSnapshot.Cursor
@@ -709,6 +775,62 @@ Private Sub RestoreSnapshot( _
         Application.DisplayStatusBar = mSnapshot.DisplayStatusBar
         CaptureFirstError failedNumber, failedSource, failedDescription
         On Error GoTo 0
+
+End Sub
+
+
+Private Sub RestoreScreenUpdating( _
+    ByVal value As Boolean)
+'
+'==============================================================================
+'                            RestoreScreenUpdating
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Give ScreenUpdating back, unless the "restore" fault is armed.
+'
+' ERROR POLICY
+'   The injected fault raises before the property is written, so the
+'   caller's Resume Next skips the write and captures the failure.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' RESTORE
+'------------------------------------------------------------------------------
+    'A separate procedure keeps the skipped write out of the caller's
+    'Resume Next, which would otherwise continue with it.
+        CheckFault "restore"
+        Application.ScreenUpdating = value
+
+End Sub
+
+
+Private Sub CheckFault( _
+    ByVal stepName As String)
+'
+'==============================================================================
+'                                  CheckFault
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Apply the test seam to one session step.
+'
+' ERROR POLICY
+'   Raise ERR_INJECTED_FAULT when armed for this step.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' APPLY SEAM
+'------------------------------------------------------------------------------
+    'Disarmed in production: mFaultStep is empty unless a test armed it.
+        If Len(mFaultStep) = 0 Or stepName <> mFaultStep Then Exit Sub
+        Err.Raise ERR_INJECTED_FAULT, "ProgressCore.CheckFault", "Injected fault."
 
 End Sub
 

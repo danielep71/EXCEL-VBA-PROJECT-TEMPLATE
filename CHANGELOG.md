@@ -145,6 +145,21 @@ Use only the categories needed by a release.
   pilot, the external-link observation, the release evidence and the signed
   publication. A finished phase is skipped on the next run, and the maintainer
   confirms every push and publication (#201).
+- The ui-component and application reference suites now execute the failure
+  paths they previously only described (#89):
+  - `ProgressTests` (14 cases; 98 assertions on Windows, 94 on macOS) runs the
+    rollback of a begin that fails part-way, and a negative control in which a
+    restoration defect must be reported, naming the property left behind.
+  - `LifecycleTests` (19 cases, 137 assertions) runs a stop that cannot record
+    the stop (`LIFECYCLE_ERROR_STOP_FAILED`), a rollback that reports
+    "Rollback was incomplete." yet restores the other names, a successful
+    start after a failed upgrade, and a negative control in which a recovery
+    that claims a repair it did not record must be caught.
+
+  `ProgressCore` gains a test-only fault seam (`SetFault`, `ClearFault`,
+  `ERR_INJECTED_FAULT`), and `LifecycleCore.SetFault` gains the `stop` and
+  `recover` steps and a `breakRestore` flag. Both are project-private and
+  disarmed in production; the public façades are unchanged.
 
 ### Changed
 

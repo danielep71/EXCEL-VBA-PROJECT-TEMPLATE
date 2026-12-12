@@ -182,15 +182,15 @@ cleanup=PASS`. `TextExample.RunTextExample` is its consumer smoke.
 
 <!-- template:profile:ui-component:start -->
 For the ui-component reference, also run `ProgressTests.RunProgressTests`; a
-passing Windows run ends with `RESULT=PASS; completeness=COMPLETE; cases=12;
-assertions=83; failures=0; cleanup=PASS` (79 assertions on macOS).
+passing Windows run ends with `RESULT=PASS; completeness=COMPLETE; cases=14;
+assertions=98; failures=0; cleanup=PASS` (94 assertions on macOS).
 `ProgressExample.RunProgressExample` is its consumer smoke.
 <!-- template:profile:ui-component:end -->
 
 <!-- template:profile:application:start -->
 For the application reference, also run `LifecycleTests.RunLifecycleTests`; a
-passing run ends with `RESULT=PASS; completeness=COMPLETE; cases=16;
-assertions=106; failures=0; cleanup=PASS`. `LifecycleExample.RunLifecycleExample`
+passing run ends with `RESULT=PASS; completeness=COMPLETE; cases=19;
+assertions=137; failures=0; cleanup=PASS`. `LifecycleExample.RunLifecycleExample`
 is its end-to-end smoke; run it against the packaged workbook or add-in too when
 the release distributes one.
 <!-- template:profile:application:end -->
