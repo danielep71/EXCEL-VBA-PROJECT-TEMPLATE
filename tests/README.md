@@ -52,17 +52,19 @@ RESULT=PASS; completeness=COMPLETE; cases=29; assertions=135; failures=0; cleanu
 <!-- template:profile:ui-component:start -->
 The ui-component profile adds `modules/ProgressTests.bas`. Import it after
 `ProgressCore` and `ProgressFacade`, then run `ProgressTests.RunProgressTests`.
-Its 12 cases cover begin, update, caller-state restoration, re-entry refusal,
+Its 14 cases cover begin, update, caller-state restoration, re-entry refusal,
 calls without a session, cancellation, every invalid argument, the elapsed-time
-seam, the keep-screen-updating option, repeated sessions and recovery. A
-negative control breaks a restored property and requires the check to detect
-it. Cursor checks run on Windows only, so on Windows success ends with:
+seam, the keep-screen-updating option, repeated sessions, recovery, and the
+rollback of a begin that fails part-way through taking state. Two negative
+controls prove that the restoration check reports a broken property and a
+restoration defect injected into the component, naming the property left
+unrestored. Cursor checks run on Windows only, so on Windows success ends with:
 
 ```text
-RESULT=PASS; completeness=COMPLETE; cases=12; assertions=83; failures=0; cleanup=PASS
+RESULT=PASS; completeness=COMPLETE; cases=14; assertions=98; failures=0; cleanup=PASS
 ```
 
-On macOS the expected count is 79 assertions. The status bar flickers while the
+On macOS the expected count is 94 assertions. The status bar flickers while the
 suite runs; the suite restores the values it found before cleanup is verified.
 End any progress session first: the suite refuses to start
 (`RESULT=FAIL_SESSION_ACTIVE`) rather than end a session it did not begin.
@@ -73,17 +75,19 @@ The application profile adds `modules/LifecycleTests.bas`. Import it after
 `LifecycleCore` and `LifecycleFacade`, then run `LifecycleTests.RunLifecycleTests`
 with a workbook active and no lifecycle session running: the suite refuses to
 start (`RESULT=FAIL_SESSION_RUNNING`) rather than stop a session another
-workbook, such as `ThisWorkbook`, started. Its 16 cases run on temporary
+workbook, such as `ThisWorkbook`, started. Its 19 cases run on temporary
 workbooks that the suite closes unsaved: first start, repeated start and stop, restart, migration from
 schema 1, the current-schema no-op, refusals before any change, rollback of a
-start that fails mid-migration or mid-upgrade, re-entry refused as busy, single
-ownership, recovery after an unclean stop and of a live session, reset, and a
-status block written to an explicit range while another workbook is active.
-Two negative controls prove that an open host, a leaked session and corrupt
-state that recovery cannot repair are reported. Success ends with:
+start that fails mid-migration or mid-upgrade followed by a successful retry, a
+rollback that cannot restore a name and says so, re-entry refused as busy,
+single ownership, recovery after an unclean stop and of a live session, a stop
+that cannot record the stop, reset, and a status block written to an explicit
+range while another workbook is active. Three negative controls prove that an
+open host, a leaked session, corrupt state that recovery cannot repair and a
+recovery that claims a repair it did not record are reported. Success ends with:
 
 ```text
-RESULT=PASS; completeness=COMPLETE; cases=16; assertions=106; failures=0; cleanup=PASS
+RESULT=PASS; completeness=COMPLETE; cases=19; assertions=137; failures=0; cleanup=PASS
 ```
 <!-- template:profile:application:end -->
 
