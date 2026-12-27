@@ -38,14 +38,17 @@ Attribute VB_Name = "LifecycleCore"
 ' TEST SEAM
 '   SetFault makes a named start step fail, or re-enter StartApplication,
 '   so tests can prove rollback and re-entry refusal; ProbeError reports the
-'   re-entrant call's error number. ClearFault removes the seam.
+'   re-entrant call's error number. The same seam can make the stop write
+'   fail, make the rollback fail to restore LifecycleStarts, or make
+'   recovery report a repair it did not record, so tests can prove that
+'   each failure is reported. ClearFault removes the seam.
 '
 ' COMPATIBILITY
 '   Excel VBA on Windows (VBA6/VBA7, 32- and 64-bit) and macOS, for workbooks
 '   and add-ins alike: hidden names need no window, sheet or activation.
 '
 ' UPDATED
-'   2026-11-04
+'   2026-12-12
 '
 ' AUTHOR
 '   Daniele Penza
@@ -111,6 +114,7 @@ Attribute VB_Name = "LifecycleCore"
     'Describe the one session. Stop releases the host, the next start
     'overwrites the snapshot, and only ClearFault disarms the seam.
         Private mFaultReenter   As Boolean                               'Seam: re-enter instead of failing
+        Private mFaultRestore   As Boolean                               'Seam: rollback cannot restore LifecycleStarts
         Private mFaultStep      As String                                'Seam: step that fails; empty for none
         Private mHost           As Workbook                              'Host of the running session
         Private mProbeError     As Long                                  'Seam: error number of the re-entrant call
@@ -280,7 +284,7 @@ Public Function StopApplication() _
 '   ERR_STOP_FAILED is raised; the next start then requires recovery.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
@@ -308,6 +312,7 @@ Public Function StopApplication() _
     'Record the clean stop, then release the in-memory session.
         mState = STATE_STOPPING
         On Error GoTo StopFailed
+        CheckFault "stop"
         WriteText mHost, NAME_STATUS, STATUS_STOPPED
         Set mHost = Nothing
         mState = STATE_STOPPED
@@ -354,8 +359,13 @@ Public Function RecoverApplication( _
 '   can follow. If a stale running status cannot be overwritten, Excel's
 '   error propagates and the stored status stays running.
 '
+' TEST SEAM
+'   SetFault "recover" plants a silent defect: a stale running status is
+'   reported as repaired but left in place, so the negative control can
+'   prove that the stored-status check catches it.
+'
 ' UPDATED
-'   2026-11-04
+'   2026-12-12
 '==============================================================================
 '
 
@@ -390,7 +400,7 @@ Public Function RecoverApplication( _
     'by a crash or a VBA reset; recording the stop is the whole repair.
         stored = ReadState(host, False)
         If stored.Status = STATUS_RUNNING Then
-            WriteText host, NAME_STATUS, STATUS_STOPPED
+            If mFaultStep <> "recover" Then WriteText host, NAME_STATUS, STATUS_STOPPED
             RecoverApplication = True
         Else
             RecoverApplication = False
@@ -685,21 +695,27 @@ End Function
 
 Public Sub SetFault( _
     ByVal stepName As String, _
-    Optional ByVal reenter As Boolean = False)
+    Optional ByVal reenter As Boolean = False, _
+    Optional ByVal breakRestore As Boolean = False)
 '
 '==============================================================================
 '                                   SetFault
 '------------------------------------------------------------------------------
 ' PURPOSE
-'   Make one start step fail, or re-enter StartApplication, on the next start.
+'   Make one lifecycle step fail, or re-enter StartApplication, until
+'   ClearFault.
 '
 ' INPUTS
-'   stepName: "migrate-1", "migrate-2", "status" or "count".
-'   reenter:  False to raise an injected fault; True to call
-'             StartApplication from inside the step and record its error.
+'   stepName:     "migrate-1", "migrate-2", "status" or "count" for a start
+'                 step; "stop" for the stopped-status write; "recover" to
+'                 make recovery skip its write and still report a repair.
+'   reenter:      False to raise an injected fault; True to call
+'                 StartApplication from inside the step and record its error.
+'   breakRestore: True to make the rollback fail to restore LifecycleStarts,
+'                 so a failed start reports "Rollback was incomplete."
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
@@ -709,6 +725,7 @@ Public Sub SetFault( _
     'Only tests call this; ClearFault disarms it.
         mFaultStep = stepName
         mFaultReenter = reenter
+        mFaultRestore = breakRestore
         mProbeError = 0
 
 End Sub
@@ -723,7 +740,7 @@ Public Sub ClearFault()
 '   Disarm the fault-injection seam.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
@@ -733,6 +750,7 @@ Public Sub ClearFault()
     'Keep ProbeError readable until the next SetFault.
         mFaultStep = vbNullString
         mFaultReenter = False
+        mFaultRestore = False
 
 End Sub
 
@@ -1190,9 +1208,10 @@ Private Function RestoreName( _
 '
 ' ERROR POLICY
 '   Contain any error and return False so the other names are still tried.
+'   The breakRestore seam raises here for LifecycleStarts.
 '
 ' UPDATED
-'   2026-11-04
+'   2026-12-12
 '==============================================================================
 '
 
@@ -1202,6 +1221,9 @@ Private Function RestoreName( _
     'Recreate an existing name with its original definition, or delete one
     'that the failed start created.
         On Error GoTo RestoreFailed
+        If mFaultRestore And nameText = NAME_STARTS Then
+            Err.Raise ERR_INJECTED_FAULT, "LifecycleCore.RestoreName", "Injected fault."
+        End If
         If original.Exists Then
             host.Names.Add Name:=nameText, RefersTo:=original.RefersTo, Visible:=original.Visible
         Else
@@ -1292,14 +1314,14 @@ Private Sub CheckFault( _
 '                                  CheckFault
 '------------------------------------------------------------------------------
 ' PURPOSE
-'   Apply the test seam to one start step.
+'   Apply the test seam to one start step or to the stop write.
 '
 ' ERROR POLICY
 '   Raise the injected fault when armed for this step; in re-entry mode call
 '   StartApplication and record the error it raises instead.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 

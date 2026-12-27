@@ -38,9 +38,11 @@ Attribute VB_Name = "LifecycleTests"
 '   calculates, saves or closes any other workbook.
 '
 ' TEST SEAM
-'   LifecycleCore.SetFault makes a start step fail or re-enter. Two negative
-'   controls prove that a leaked session, an open host and a failed recovery
-'   are reported by the checks the other cases rely on.
+'   LifecycleCore.SetFault makes a start step, the stop write or the
+'   rollback fail, makes a start step re-enter, or plants a recovery defect.
+'   Three negative controls prove that a leaked session, an open host, a
+'   failed recovery and a defective recovery are reported by the checks the
+'   other cases rely on.
 '
 ' COMPATIBILITY
 '   Excel VBA on Windows and macOS. Run it with a workbook active, such as
@@ -54,7 +56,7 @@ Attribute VB_Name = "LifecycleTests"
 '   covering the shared starter.
 '
 ' UPDATED
-'   2026-11-07
+'   2026-12-12
 '
 ' AUTHOR
 '   Daniele Penza
@@ -76,8 +78,8 @@ Attribute VB_Name = "LifecycleTests"
         Private Const TEST_ERROR_FAILURES             As Long = vbObjectError + 2361    'Failed or incomplete suite outcome
         Private Const TEST_ERROR_SESSION_RUNNING      As Long = vbObjectError + 2362    'A session was running at suite start
         Private Const TEST_ERROR_ACTIVATION           As Long = vbObjectError + 2363    'Activation could not be given back
-        Private Const EXPECTED_CASES                  As Long = 16                      'Required cases for a complete run
-        Private Const EXPECTED_ASSERTIONS             As Long = 106                     'Required assertions for a complete run
+        Private Const EXPECTED_CASES                  As Long = 19                      'Required cases for a complete run
+        Private Const EXPECTED_ASSERTIONS             As Long = 137                     'Required assertions for a complete run
 
     'Number the failing operations shared by AssertRaised and its helpers.
         Private Const OPERATION_START_NO_HOST         As Long = 1                       'Start without a host
@@ -92,6 +94,8 @@ Attribute VB_Name = "LifecycleTests"
         Private Const OPERATION_START_FAULT_STATUS    As Long = 10                      'Start failing at the status step
         Private Const OPERATION_RECOVER_NO_HOST       As Long = 11                      'Recover without a host
         Private Const OPERATION_RECOVER_INVALID       As Long = 12                      'Recover over unreadable state
+        Private Const OPERATION_STOP_FAULT            As Long = 13                      'Stop failing to record the stop
+        Private Const OPERATION_START_FAULT_ROLLBACK  As Long = 14                      'Start failing at count; rollback fails
 
     'Name the stored values the cases seed and expect.
         Private Const MISSING_NAME                    As String = "(missing)"           'Signature text for an absent name
@@ -147,7 +151,7 @@ Public Sub RunLifecycleTests()
 '   does not run cleanup.
 '
 ' UPDATED
-'   2026-11-07
+'   2026-12-12
 '==============================================================================
 '
 
@@ -231,14 +235,17 @@ Public Sub RunLifecycleTests()
         TestDiscoveryRefusals
         TestPartialStartFresh
         TestPartialStartUpgrade
+        TestIncompleteRollback
         TestReentryRefused
         TestSecondWorkbook
         TestRecoverUncleanStop
         TestRecoverLiveSession
+        TestStopFailure
         TestReset
         TestExplicitTarget
         TestCleanupDetection
         TestFailedRecoveryDetection
+        TestRecoveryDefectDetection
 
     'Require both counts so an early return cannot produce a complete PASS.
         mSuiteCompleted = _
@@ -746,22 +753,24 @@ Private Sub TestPartialStartUpgrade()
 '                           TestPartialStartUpgrade
 '------------------------------------------------------------------------------
 ' PURPOSE
-'   Check that an upgrade failing after its migration restores schema 1.
+'   Check that an upgrade failing after its migration restores schema 1,
+'   and that the next start completes the upgrade.
 '
 ' ERROR POLICY
 '   Record unexpected case errors, release the case state, and continue.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
 '------------------------------------------------------------------------------
 ' DECLARE
 '------------------------------------------------------------------------------
-    'Keep the seeded names for comparison.
-    Dim before   As String      'Owned-name signature as seeded
-    Dim host     As Workbook    'Temporary host seeded with schema 1
+    'Keep the seeded names for comparison and the retried start.
+    Dim before    As String      'Owned-name signature as seeded
+    Dim host      As Workbook    'Temporary host seeded with schema 1
+    Dim started   As Boolean     'Result of the start after the failure
 
 '------------------------------------------------------------------------------
 ' RUN CASE
@@ -778,6 +787,18 @@ Private Sub TestPartialStartUpgrade()
         AssertRaised "Failed upgrade start", OPERATION_START_FAULT_STATUS, host
         AssertEqualString "Rollback restores schema 1 exactly", before, NameSignature(host)
         AssertEqualBoolean "Failed upgrade leaves no session", False, LifecycleFacade.LifecycleIsRunning()
+
+    'With the fault gone, the same schema-1 state must upgrade normally: the
+    'rollback left nothing that blocks or skews the retry.
+        started = LifecycleFacade.LifecycleStart(host)
+        AssertEqualBoolean "A start follows the failed upgrade", True, started
+        AssertEqualLong _
+            "The retried upgrade reaches the current schema", _
+            LifecycleFacade.LIFECYCLE_SCHEMA_VERSION, _
+            LifecycleFacade.LifecycleStoredSchema(host)
+        AssertEqualLong "The retried upgrade counts its first start", 1, LifecycleFacade.LifecycleStoredStarts(host)
+        AssertEqualString "The retried upgrade reports running", "running", LifecycleFacade.LifecycleStatus()
+        LifecycleFacade.LifecycleStop
         ReleaseCaseState
         Exit Sub
 
@@ -787,6 +808,66 @@ Private Sub TestPartialStartUpgrade()
 CaseFailed:
     'Record this case as failed and give back what it opened.
         RecordUnexpectedCaseError "startup.partial-failure-upgrade"
+        ReleaseCaseState
+
+End Sub
+
+
+Private Sub TestIncompleteRollback()
+'
+'==============================================================================
+'                            TestIncompleteRollback
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Check that a rollback which cannot restore a name says so, still
+'   restores the other names, and leaves no session.
+'
+' ERROR POLICY
+'   Record unexpected case errors, release the case state, and continue.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Keep the seeded names for comparison and the later clean start.
+    Dim before    As String      'Owned-name signature as seeded
+    Dim host      As Workbook    'Temporary host seeded with schema 2
+    Dim started   As Boolean     'Result of the start after the failure
+
+'------------------------------------------------------------------------------
+' RUN CASE
+'------------------------------------------------------------------------------
+    'The status step has written running when the count step fails. The
+    'rollback fails on LifecycleStarts, the first name it restores, so a
+    'restored status proves it carried on with the others.
+        On Error GoTo CaseFailed
+
+        BeginCase "startup.incomplete-rollback"
+        Set host = CreateHost()
+        SeedName host, "LifecycleSchema", "=2"
+        SeedName host, "LifecycleStatus", STORED_STOPPED
+        SeedName host, "LifecycleStarts", "=3"
+        before = NameSignature(host)
+        AssertRaised "Start whose rollback fails", OPERATION_START_FAULT_ROLLBACK, host
+        AssertEqualBoolean "The failed start leaves no session", False, LifecycleFacade.LifecycleIsRunning()
+        AssertEqualString "The names the rollback reached are restored", before, NameSignature(host)
+        started = LifecycleFacade.LifecycleStart(host)
+        AssertEqualBoolean "A clean start follows the failure", True, started
+        AssertEqualLong "The clean start continues the count", 4, LifecycleFacade.LifecycleStoredStarts(host)
+        LifecycleFacade.LifecycleStop
+        ReleaseCaseState
+        Exit Sub
+
+'------------------------------------------------------------------------------
+' HANDLE CASE ERROR
+'------------------------------------------------------------------------------
+CaseFailed:
+    'Record this case as failed and give back what it opened.
+        RecordUnexpectedCaseError "startup.incomplete-rollback"
         ReleaseCaseState
 
 End Sub
@@ -1005,6 +1086,64 @@ Private Sub TestRecoverLiveSession()
 CaseFailed:
     'Record this case as failed and give back what it opened.
         RecordUnexpectedCaseError "recovery.live-session"
+        ReleaseCaseState
+
+End Sub
+
+
+Private Sub TestStopFailure()
+'
+'==============================================================================
+'                               TestStopFailure
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Check that a stop which cannot record the stop raises
+'   LIFECYCLE_ERROR_STOP_FAILED, releases the session, and leaves the
+'   running status that makes the next start require recovery.
+'
+' ERROR POLICY
+'   Record unexpected case errors, release the case state, and continue.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Keep the host and the results of the repair path.
+    Dim host        As Workbook    'Temporary host for this case
+    Dim recovered   As Boolean     'Result of LifecycleRecover after the failure
+    Dim started     As Boolean     'Result of the start after recovery
+
+'------------------------------------------------------------------------------
+' RUN CASE
+'------------------------------------------------------------------------------
+    'The documented way out of a failed stop is recovery, then a start.
+        On Error GoTo CaseFailed
+
+        BeginCase "lifecycle.stop-failure"
+        Set host = CreateHost()
+        LifecycleFacade.LifecycleStart host
+        AssertRaised "Stop that cannot record the stop", OPERATION_STOP_FAULT, host
+        AssertEqualBoolean "A failed stop still releases the session", False, LifecycleFacade.LifecycleIsRunning()
+        AssertEqualString "The stored status stays running", STORED_RUNNING, StoredRefersTo(host, "LifecycleStatus")
+        AssertRaised "Start after a failed stop", OPERATION_START_UNCLEAN, host
+        recovered = LifecycleFacade.LifecycleRecover(host)
+        AssertEqualBoolean "Recovery repairs the failed stop", True, recovered
+        started = LifecycleFacade.LifecycleStart(host)
+        AssertEqualBoolean "A start follows the recovery", True, started
+        LifecycleFacade.LifecycleStop
+        ReleaseCaseState
+        Exit Sub
+
+'------------------------------------------------------------------------------
+' HANDLE CASE ERROR
+'------------------------------------------------------------------------------
+CaseFailed:
+    'Record this case as failed and give back what it opened.
+        RecordUnexpectedCaseError "lifecycle.stop-failure"
         ReleaseCaseState
 
 End Sub
@@ -1231,6 +1370,68 @@ CaseFailed:
 
 End Sub
 
+Private Sub TestRecoveryDefectDetection()
+'
+'==============================================================================
+'                         TestRecoveryDefectDetection
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Negative control: prove that a recovery which reports a repair without
+'   recording it is caught by the stored-status check and by the next
+'   start, the checks recovery.unclean-stop relies on.
+'
+' ERROR POLICY
+'   Record unexpected case errors, release the case state, and continue.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Keep the host and the defective recovery's claim.
+    Dim host        As Workbook    'Host seeded with a running status
+    Dim recovered   As Boolean     'Result of each recovery
+
+'------------------------------------------------------------------------------
+' RUN CASE
+'------------------------------------------------------------------------------
+    'The defect returns True and leaves the running status, so a suite that
+    'trusted the return value alone would pass over a broken recovery.
+        On Error GoTo CaseFailed
+
+        BeginCase "negative.recovery-defect"
+        Set host = CreateHost()
+        SeedName host, "LifecycleSchema", "=2"
+        SeedName host, "LifecycleStatus", STORED_RUNNING
+        SeedName host, "LifecycleStarts", "=3"
+        LifecycleCore.SetFault "recover"
+        recovered = LifecycleFacade.LifecycleRecover(host)
+        LifecycleCore.ClearFault
+        AssertEqualBoolean "The defective recovery claims a repair", True, recovered
+        AssertEqualBoolean _
+            "The stored-status check detects the defect", _
+            True, _
+            (StoredRefersTo(host, "LifecycleStatus") <> STORED_STOPPED)
+        AssertRaised "Start after the defective recovery", OPERATION_START_UNCLEAN, host
+        recovered = LifecycleFacade.LifecycleRecover(host)
+        AssertEqualString "A working recovery passes the same check", STORED_STOPPED, StoredRefersTo(host, "LifecycleStatus")
+        ReleaseCaseState
+        Exit Sub
+
+'------------------------------------------------------------------------------
+' HANDLE CASE ERROR
+'------------------------------------------------------------------------------
+CaseFailed:
+    'Record this case as failed and give back what it opened.
+        RecordUnexpectedCaseError "negative.recovery-defect"
+        ReleaseCaseState
+
+End Sub
+
+
 
 '
 '------------------------------------------------------------------------------
@@ -1341,7 +1542,7 @@ Private Sub ExpectedRaise( _
 '   The expected number, source and description through ByRef arguments.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
@@ -1394,6 +1595,14 @@ Private Sub ExpectedRaise( _
                 expectedNumber = LifecycleFacade.LIFECYCLE_ERROR_INVALID_ARGUMENT
                 expectedSource = "LifecycleFacade.LifecycleRecover"
                 expectedDescription = "host must be a workbook."
+            Case OPERATION_STOP_FAULT
+                expectedNumber = LifecycleFacade.LIFECYCLE_ERROR_STOP_FAILED
+                expectedSource = "LifecycleFacade.LifecycleStop"
+                expectedDescription = "Stop could not record the stopped status: Injected fault."
+            Case OPERATION_START_FAULT_ROLLBACK
+                expectedNumber = LifecycleFacade.LIFECYCLE_ERROR_START_FAILED
+                expectedSource = "LifecycleFacade.LifecycleStart"
+                expectedDescription = "Start failed at step count: Injected fault. Rollback was incomplete."
             Case Else
                 expectedNumber = LifecycleFacade.LIFECYCLE_ERROR_STATE_INVALID
                 expectedSource = "LifecycleFacade.LifecycleRecover"
@@ -1427,7 +1636,7 @@ Private Function InvokeRaise( _
 '   is disarmed on both paths.
 '
 ' UPDATED
-'   2026-11-03
+'   2026-12-12
 '==============================================================================
 '
 
@@ -1465,6 +1674,12 @@ Private Function InvokeRaise( _
                 ignoredFlag = LifecycleFacade.LifecycleStart(host)
             Case OPERATION_RECOVER_NO_HOST
                 ignoredFlag = LifecycleFacade.LifecycleRecover(Nothing)
+            Case OPERATION_STOP_FAULT
+                LifecycleCore.SetFault "stop"
+                ignoredFlag = LifecycleFacade.LifecycleStop()
+            Case OPERATION_START_FAULT_ROLLBACK
+                LifecycleCore.SetFault "count", False, True
+                ignoredFlag = LifecycleFacade.LifecycleStart(host)
             Case OPERATION_RECOVER_INVALID
                 ignoredFlag = LifecycleFacade.LifecycleRecover(host)
             Case Else

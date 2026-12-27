@@ -13,7 +13,8 @@ Attribute VB_Name = "ProgressTests"
 '   external workbook automation API.
 '
 ' DEPENDENCIES
-'   ProgressFacade, TestLog for every printed line, and the built-in
+'   ProgressFacade, ProgressCore's fault-injection seam, TestLog for every
+'   printed line, and the built-in
 '   VBA/Excel object models only. No external references, workbook fixture,
 '   worksheet, donor project, or test framework.
 '
@@ -41,8 +42,9 @@ Attribute VB_Name = "ProgressTests"
 '   Reads the live Application properties before, during and after each
 '   session, the status bar through ProgressCore.NormalizeStatusBar so that
 '   an Excel-owned bar read back as the text FALSE counts as Excel's.
-'   TestCleanupDetection is the negative control: it breaks a restored
-'   property and requires the check to report it.
+'   ProgressCore.SetFault makes taking state fail part-way, or makes a
+'   restoration skip ScreenUpdating. Two negative controls prove that the
+'   restoration check reports a broken property and a restoration defect.
 '
 ' COMPATIBILITY
 '   Excel VBA on Windows and macOS. Cursor assertions run on Windows only,
@@ -54,7 +56,7 @@ Attribute VB_Name = "ProgressTests"
 '   bar flickers while it runs. ProjectTests keeps covering the shared starter.
 '
 ' UPDATED
-'   2026-11-14
+'   2026-12-12
 '
 ' AUTHOR
 '   Daniele Penza
@@ -75,11 +77,11 @@ Attribute VB_Name = "ProgressTests"
         Private Const TEST_ERROR_DIRTY_START           As Long = vbObjectError + 2260    'Refused re-entry or interrupted run
         Private Const TEST_ERROR_FAILURES              As Long = vbObjectError + 2261    'Failed or incomplete suite outcome
         Private Const TEST_ERROR_SESSION_ACTIVE        As Long = vbObjectError + 2262    'A session was active at suite start
-        Private Const EXPECTED_CASES                   As Long = 12                      'Required cases for a complete run
+        Private Const EXPECTED_CASES                   As Long = 14                      'Required cases for a complete run
 #If Mac Then
-        Private Const EXPECTED_ASSERTIONS              As Long = 79                      'Required assertions without cursor checks
+        Private Const EXPECTED_ASSERTIONS              As Long = 94                      'Required assertions without cursor checks
 #Else
-        Private Const EXPECTED_ASSERTIONS              As Long = 83                      'Required assertions with four cursor checks
+        Private Const EXPECTED_ASSERTIONS              As Long = 98                      'Required assertions with four cursor checks
 #End If
 
     'Number the failing operations shared by AssertRaised and its helpers.
@@ -92,6 +94,8 @@ Attribute VB_Name = "ProgressTests"
         Private Const OPERATION_BEGIN_UNKNOWN_OPTION   As Long = 7                       'Begin with an undefined option flag
         Private Const OPERATION_UPDATE_ABOVE_TOTAL     As Long = 8                       'Update beyond the total
         Private Const OPERATION_UPDATE_NEGATIVE        As Long = 9                       'Update with a negative count
+        Private Const OPERATION_BEGIN_FAULT            As Long = 10                      'Begin failing while taking state
+        Private Const OPERATION_END_RESTORE_FAULT      As Long = 11                      'End failing to restore a property
 
 '------------------------------------------------------------------------------
 ' MODULE TYPES
@@ -153,7 +157,7 @@ Public Sub RunProgressTests()
 '   not run cleanup.
 '
 ' UPDATED
-'   2026-11-07
+'   2026-12-12
 '==============================================================================
 '
 
@@ -238,7 +242,9 @@ Public Sub RunProgressTests()
         TestElapsed
         TestRepeatedSessions
         TestRecover
+        TestBeginRollback
         TestCleanupDetection
+        TestRestoreDefectDetection
 
     'Require both counts so an early return cannot produce a complete PASS.
         mSuiteCompleted = _
@@ -930,6 +936,64 @@ CaseFailed:
 End Sub
 
 
+Private Sub TestBeginRollback()
+'
+'==============================================================================
+'                              TestBeginRollback
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Check that a begin failing part-way gives back what it already took and
+'   leaves no session, and that a later begin succeeds.
+'
+' ERROR POLICY
+'   Record unexpected case errors, end any leaked session, and continue.
+'   The caller values set here are undone by the suite's final restore.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Compare against the caller's own values, not the ones at suite start.
+    Dim callerUi   As HostUi    'Owned properties before the failed begin
+
+'------------------------------------------------------------------------------
+' RUN CASE
+'------------------------------------------------------------------------------
+    'The fault fires after the status bar, its visibility, the cursor and
+    'screen updating were changed, so only a working rollback passes.
+        On Error GoTo CaseFailed
+
+        BeginCase "session.begin-rollback"
+        Application.StatusBar = "Caller status"
+        Application.DisplayStatusBar = False
+        Application.ScreenUpdating = True
+        callerUi = CaptureHostUi()
+        AssertRaised "Begin failing part-way", OPERATION_BEGIN_FAULT
+        AssertEqualBoolean "Failed begin leaves no session", False, ProgressFacade.ProgressIsActive()
+        AssertEqualString "Failed begin restores every owned property", "", HostUiDifference(callerUi)
+        AssertEqualString "Failed begin leaves no progress text", "", ProgressFacade.ProgressText()
+        ProgressFacade.ProgressBegin "Retry", 1
+        AssertEqualBoolean "A begin after the failure succeeds", True, ProgressFacade.ProgressIsActive()
+        ProgressFacade.ProgressEnd
+        RestoreHostUi mSuiteUi
+        Exit Sub
+
+'------------------------------------------------------------------------------
+' HANDLE CASE ERROR
+'------------------------------------------------------------------------------
+CaseFailed:
+    'Record this case as failed and give the Excel state back.
+        RecordUnexpectedCaseError "session.begin-rollback"
+        ProgressCore.ClearFault
+        EndLeakedSession
+
+End Sub
+
+
 Private Sub TestCleanupDetection()
 '
 '==============================================================================
@@ -987,6 +1051,60 @@ CaseFailed:
         EndLeakedSession
 
 End Sub
+
+Private Sub TestRestoreDefectDetection()
+'
+'==============================================================================
+'                          TestRestoreDefectDetection
+'------------------------------------------------------------------------------
+' PURPOSE
+'   Negative control: prove that a restoration defect in the component is
+'   reported by the end and by the restoration check every other case
+'   relies on, naming exactly the property left unrestored.
+'
+' ERROR POLICY
+'   Record unexpected case errors, end any leaked session, and continue.
+'
+' UPDATED
+'   2026-12-12
+'==============================================================================
+'
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Keep the reference state for the check.
+    Dim callerUi   As HostUi    'Owned properties before the session
+
+'------------------------------------------------------------------------------
+' RUN CASE
+'------------------------------------------------------------------------------
+    'The seam makes the end skip ScreenUpdating, which the session turned
+    'off; a suite that passed here would hide a real restoration bug.
+        On Error GoTo CaseFailed
+
+        BeginCase "negative.restore-defect"
+        Application.ScreenUpdating = True
+        callerUi = CaptureHostUi()
+        ProgressFacade.ProgressBegin "Defect", 1
+        AssertRaised "End with a restoration defect", OPERATION_END_RESTORE_FAULT
+        AssertEqualBoolean "The failed end leaves no session", False, ProgressFacade.ProgressIsActive()
+        AssertEqualString "The check names only the unrestored property", "ScreenUpdating", HostUiDifference(callerUi)
+        RestoreHostUi callerUi
+        AssertEqualString "Repaired state passes the check", "", HostUiDifference(callerUi)
+        Exit Sub
+
+'------------------------------------------------------------------------------
+' HANDLE CASE ERROR
+'------------------------------------------------------------------------------
+CaseFailed:
+    'Record this case as failed and give the Excel state back.
+        RecordUnexpectedCaseError "negative.restore-defect"
+        ProgressCore.ClearFault
+        EndLeakedSession
+
+End Sub
+
 
 
 '
@@ -1133,6 +1251,14 @@ Private Sub ExpectedRaise( _
                 expectedNumber = ProgressFacade.PROGRESS_ERROR_INVALID_ARGUMENT
                 expectedSource = "ProgressFacade.ProgressBegin"
                 expectedDescription = "options must combine only ProgressKeepScreenUpdating and ProgressShowElapsed."
+            Case OPERATION_BEGIN_FAULT
+                expectedNumber = ProgressCore.ERR_INJECTED_FAULT
+                expectedSource = "ProgressFacade.ProgressBegin"
+                expectedDescription = "Injected fault."
+            Case OPERATION_END_RESTORE_FAULT
+                expectedNumber = ProgressCore.ERR_INJECTED_FAULT
+                expectedSource = "ProgressFacade.ProgressEnd"
+                expectedDescription = "Injected fault."
             Case Else
                 expectedNumber = ProgressFacade.PROGRESS_ERROR_INVALID_ARGUMENT
                 expectedSource = "ProgressFacade.ProgressUpdate"
@@ -1161,12 +1287,19 @@ Private Function InvokeRaise( _
 '
 ' ERROR POLICY
 '   The local handler captures the expected error; leaving the function
-'   from the handler clears it before the caller continues.
+'   from the handler clears it before the caller continues. The fault seam
+'   is disarmed on both paths.
 '
 ' UPDATED
-'   2026-09-30
+'   2026-12-12
 '==============================================================================
 '
+
+'------------------------------------------------------------------------------
+' DECLARE
+'------------------------------------------------------------------------------
+    'Receive the result of a call that must not return.
+    Dim ignoredFlag   As Boolean    'Discarded ProgressEnd result
 
 '------------------------------------------------------------------------------
 ' CALL OPERATION
@@ -1193,9 +1326,16 @@ Private Function InvokeRaise( _
                 ProgressFacade.ProgressBegin "Job", 0, 8
             Case OPERATION_UPDATE_ABOVE_TOTAL
                 ProgressFacade.ProgressUpdate 3
+            Case OPERATION_BEGIN_FAULT
+                ProgressCore.SetFault "begin"
+                ProgressFacade.ProgressBegin "Partial", 4
+            Case OPERATION_END_RESTORE_FAULT
+                ProgressCore.SetFault "restore"
+                ignoredFlag = ProgressFacade.ProgressEnd()
             Case Else
                 ProgressFacade.ProgressUpdate -1
         End Select
+        ProgressCore.ClearFault
         InvokeRaise = False
         Exit Function
 
@@ -1207,6 +1347,7 @@ Raised:
         errorNumber = Err.Number
         errorSource = Err.Source
         errorDescription = Err.Description
+        ProgressCore.ClearFault
         InvokeRaise = True
 
 End Function
@@ -1579,7 +1720,7 @@ Private Function RestoreSuiteUi( _
 '   Contain any error so the harness can still verify cleanup and report.
 '
 ' UPDATED
-'   2026-09-30
+'   2026-12-12
 '==============================================================================
 '
 
@@ -1587,9 +1728,11 @@ Private Function RestoreSuiteUi( _
 ' RESTORE
 '------------------------------------------------------------------------------
     'Cases that set caller values or simulate stuck state rely on this final
-    'restore, which also ends any session a failure left behind.
+    'restore, which also disarms the seam and ends any session a failure
+    'left behind.
         On Error GoTo RestoreFailed
 
+        ProgressCore.ClearFault
         EndLeakedSession
         If mSuiteUiCaptured Then RestoreHostUi mSuiteUi
         mSuiteUiCaptured = False

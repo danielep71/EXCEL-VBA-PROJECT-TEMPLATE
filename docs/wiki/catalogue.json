@@ -640,12 +640,12 @@
       "authority": "docs/REPOSITORY_STRUCTURE.md"
     },
     "tests/modules/LifecycleTests.bas": {
-      "purpose": "Application suite: 16 lifecycle, upgrade, rollback, recovery and negative-control cases.",
+      "purpose": "Application suite: 19 lifecycle, upgrade, rollback, recovery and negative-control cases.",
       "kind": "vba",
       "authority": "docs/REPOSITORY_STRUCTURE.md"
     },
     "tests/modules/ProgressTests.bas": {
-      "purpose": "UI-component suite: 12 lifecycle, restoration and negative-control cases.",
+      "purpose": "UI-component suite: 14 lifecycle, rollback, restoration and negative-control cases.",
       "kind": "vba",
       "authority": "docs/REPOSITORY_STRUCTURE.md"
     },
