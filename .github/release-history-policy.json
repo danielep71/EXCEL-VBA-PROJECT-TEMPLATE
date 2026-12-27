@@ -4,7 +4,15 @@
     "merge_commits": "block-unless-excepted",
     "duplicate_subjects": "block-unless-excepted"
   },
-  "exceptions": [],
+  "exceptions": [
+    {
+      "base_tag": "v1.3.0",
+      "commit": "e10f746d0aeb9f0417e5ef3534663e3515721687",
+      "findings": ["merge-commit"],
+      "review_ref": "https://github.com/danielep71/EXCEL-VBA-PROJECT-TEMPLATE/pull/210",
+      "reason": "Dependabot PR #210 was merged with a merge commit instead of a squash by mistake. Its content is a reviewed dependency update; the ancestry already on main is preserved, not rewritten."
+    }
+  ],
   "historical_records": [
     {
       "release": "v1.2.0",
